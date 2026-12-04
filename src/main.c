@@ -84,13 +84,13 @@ static void show_home(const char *status) {
     else if (serial_ready) screen_line(2, "USB: OPEN - VERIFYING");
     else screen_line(2, "USB: WAITING FOR COMPUTER");
     screen_line(4, status ? status : "Ready.");
-    screen_line(7, "2ND  - Ask Duck.ai");
-    screen_line(9, "ALPHA - Web search");
-    screen_line(11, "ENTER - Open reader");
-    screen_line(13, "UP/DOWN - Scroll reader");
-    screen_line(15, "CLEAR - Exit program");
-    screen_line(18, "Open Calc2Computer web app.");
-    screen_line(20, "Select this USB device there.");
+    screen_line(6, "2ND  - Ask Duck.ai");
+    screen_line(8, "ALPHA - Web search");
+    screen_line(10, "ENTER - Open reader");
+    screen_line(12, "UP/DOWN - Scroll reader");
+    screen_line(14, "CLEAR - Exit program");
+    screen_line(16, "Open Calc2Computer web app.");
+    screen_line(18, "Select this USB device there.");
 }
 
 static void rebuild_reader_lines(void) {
