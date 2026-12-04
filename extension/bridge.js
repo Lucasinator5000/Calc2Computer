@@ -6,7 +6,7 @@ window.addEventListener('message', (event) => {
   if (event.source !== window || !event.data || event.data.source !== APP_SOURCE) return;
   const message = event.data;
   if (message.type === 'PING') {
-    window.postMessage({ source: EXT_SOURCE, type: 'PONG', ready: true, version: '1.0.0' }, '*');
+    window.postMessage({ source: EXT_SOURCE, type: 'PONG', ready: true, version: '1.1.0' }, '*');
     return;
   }
   chrome.runtime.sendMessage({
@@ -40,5 +40,5 @@ window.postMessage({
   source: EXT_SOURCE,
   type: 'STATUS',
   installed: true,
-  version: '1.0.0'
+  version: '1.1.0'
 }, '*');
