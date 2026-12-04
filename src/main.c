@@ -364,7 +364,8 @@ static bool get_text_input(const char *prompt, char *out, unsigned max_len) {
 
         if (key == sk_Del) {
             unsigned old_cursor = cursor;
-            unsigned old_visible = make_input_visible(out, cursor, serial_line);
+            char visible_before[QUESTION_MAX + 3];
+            unsigned old_visible = make_input_visible(out, cursor, visible_before);
             if (cursor < length) {
                 memmove(out + cursor, out + cursor + 1, length - cursor);
                 length--;
@@ -376,7 +377,8 @@ static bool get_text_input(const char *prompt, char *out, unsigned max_len) {
                 out[length] = '\0';
             }
             {
-                unsigned now_visible = make_input_visible(out, cursor, serial_line);
+                char visible_after[QUESTION_MAX + 3];
+                unsigned now_visible = make_input_visible(out, cursor, visible_after);
                 unsigned first = old_cursor < cursor ? old_cursor : cursor;
                 unsigned end = old_visible > now_visible ? old_visible : now_visible;
                 draw_input_cells(out, cursor, first, end);
@@ -398,7 +400,8 @@ static bool get_text_input(const char *prompt, char *out, unsigned max_len) {
         {
             char ch = 0;
             unsigned old_cursor = cursor;
-            unsigned old_visible = make_input_visible(out, cursor, serial_line);
+            char visible_before[QUESTION_MAX + 3];
+            unsigned old_visible = make_input_visible(out, cursor, visible_before);
             if ((alpha_once || alpha_lock) &&
                 key < sizeof(alpha_chars) - 1 && alpha_chars[key]) {
                 ch = alpha_chars[key];
@@ -414,7 +417,8 @@ static bool get_text_input(const char *prompt, char *out, unsigned max_len) {
         }
 
             {
-                unsigned now_visible = make_input_visible(out, cursor, serial_line);
+                char visible_after[QUESTION_MAX + 3];
+                unsigned now_visible = make_input_visible(out, cursor, visible_after);
                 unsigned end = old_visible > now_visible ? old_visible : now_visible;
                 draw_input_cells(out, cursor, old_cursor, end);
             }
