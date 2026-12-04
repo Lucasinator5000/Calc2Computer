@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Calc2Computer Bridge",
+  "version": "1.0.0",
+  "description": "Connects Calc2Computer GitHub Pages to Duck.ai and DuckDuckGo.",
+  "permissions": ["tabs", "scripting"],
+  "host_permissions": [
+    "https://*.github.io/*",
+    "https://duck.ai/*",
+    "https://duckduckgo.com/*"
+  ],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://*.github.io/*"],
+      "js": ["bridge.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ]
+}
