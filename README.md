@@ -9,25 +9,24 @@ Calc2Computer/
 ├── index.html
 ├── README.md
 ├── Makefile
+├── src/
+│   └── main.c
 ├── extension/
 │   ├── manifest.json
 │   ├── background.js
 │   └── bridge.js
-└── calculator/
-    └── src/
-        └── main.c
+└── .github/
+    └── workflows/
+        └── build-release-pages.yml
 ```
 
-## 1. Publish the website with GitHub Pages
+## 1. Automatic build, release, and website deployment
 
-1. Create a GitHub repository named `Calc2Computer` (or another name).
-2. Upload the **contents** of this folder to the repository root. `index.html` must be at the root, not inside another nested `Calc2Computer` directory.
-3. In GitHub, open **Settings → Pages**.
-4. Under **Build and deployment**, select **Deploy from a branch**.
-5. Select branch `main`, folder `/ (root)`, and save.
-6. Wait for deployment. The site will normally be `https://YOUR-USERNAME.github.io/Calc2Computer/`.
+The GitHub Actions workflow in `.github/workflows/build-release-pages.yml` installs CEdev, compiles the calculator program, packages the extension, and deploys the static website. It runs on pushes to `main`, version tags (`v*`), and manual workflow dispatches. A successful main-branch run also publishes a GitHub Release containing the calculator `.8xp`, an extension ZIP (with `manifest.json` at the ZIP root, ready to extract and load unpacked), a source ZIP, and extension installation notes.
 
-GitHub Pages supplies HTTPS, which is required for Web Serial outside localhost. No Python, localhost server, backend, API key, or build step is used by the website.
+For the first deployment, open **Settings → Pages** and set **Source** to **GitHub Actions** if it is not already selected. The workflow publishes the repository root. The expected website address is `https://YOUR-USERNAME.github.io/Calc2Computer/`.
+
+GitHub Pages supplies HTTPS, which is required for Web Serial outside localhost. No Python server, localhost backend, or API key is used. The website itself is static; the calculator C build runs on GitHub's hosted runner.
 
 ## 2. Install the Chrome/Chromium extension
 
