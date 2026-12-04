@@ -24,8 +24,8 @@
 #define QUESTION_MAX      92
 #define ANSWER_MAX        4800
 #define READER_LINE_MAX   140
-#define READER_WIDTH     52
-#define READER_ROWS      26
+#define READER_WIDTH     48
+#define READER_ROWS      21
 #define SCREEN_ROWS      30
 
 static srl_device_t serial_device;
@@ -137,16 +137,17 @@ static void render_reader(void) {
     char page_info[56];
 
     clear_screen();
-    draw_line(0, "CALC2COMPUTER  /  ANSWER READER");
+    os_FontDrawText("CALC2COMPUTER  /  ANSWER READER", 0, 0);
     for (i = 0; i < READER_ROWS; i++) {
         unsigned line_index = reader_scroll + i;
-        if (line_index < reader_line_count) draw_line(i + 1, reader_lines[line_index]);
+        if (line_index < reader_line_count)
+            os_FontDrawText(reader_lines[line_index], 0, (uint8_t)(16 + i * 9));
     }
-    draw_line(28, "UP/DOWN: line   LEFT/RIGHT: page");
-    draw_line(29, "2ND: menu   CLEAR: exit");
     sprintf(page_info, "LINE %u/%u  %u CHARS",
         reader_scroll + 1, reader_line_count, answer_len);
-    draw_line(27, page_info);
+    os_FontDrawText(page_info, 0, 208);
+    os_FontDrawText("UP/DOWN: line  LEFT/RIGHT: page", 0, 220);
+    os_FontDrawText("2ND OR CLEAR: MAIN MENU", 0, 232);
 }
 
 static bool send_serial_line(const char *line) {
@@ -494,7 +495,14 @@ int main(void) {
         if (serial_ready) poll_serial();
 
         key = os_GetCSC();
-        if (key == sk_Clear) break;
+        if (key == sk_Clear) {
+            if (reader_mode) {
+                reader_mode = false;
+                show_home("Back at the main menu.");
+                continue;
+            }
+            break;
+        }
 
         if (reader_mode) {
             if (key == sk_Up && reader_scroll > 0) {
@@ -514,7 +522,7 @@ int main(void) {
                 if (reader_scroll + READER_ROWS > reader_line_count)
                     reader_scroll = reader_line_count - READER_ROWS;
                 render_reader();
-            } else if (key == sk_2nd) {
+            } else if (key == sk_2nd || key == sk_Enter) {
                 reader_mode = false;
                 show_home("Back at the main menu.");
             }
