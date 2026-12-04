@@ -1,12 +1,12 @@
 /*
  * Calc2Computer - TI-84 Plus CE client
- * CE C SDK / CEdev
+ * CE C SDK / CEdev, 9600 baud USB CDC serial.
  *
- * 9600 baud, newline-terminated serial protocol.
- * Handshake: CALC_HELLO -> APP_HELLO -> CALC_CONFIRM -> APP_ACK.
- * Only APP_ACK marks the link as fully connected.
- * Q|question / S|search; answer: A_BEGIN, A_DATA|..., A_END.
- * A_DATA escapes: ~~ = '~', ~n = newline.
+ * Protocol:
+ *   CALC_HELLO -> APP_HELLO -> CALC_CONFIRM -> APP_ACK
+ *   Q|question, S|search, NEW_CHAT
+ *   A_BEGIN, A_DATA|payload, A_END, A_ERROR|message
+ *   A_DATA escapes: ~~ = '~', ~n = newline.
  */
 #include <ti/screen.h>
 #include <ti/getcsc.h>
@@ -23,16 +23,17 @@
 #define TX_LINE_SIZE      128
 #define QUESTION_MAX      92
 #define ANSWER_MAX        4800
-#define READER_LINE_MAX   120
-#define READER_WIDTH      48
-#define READER_ROWS       25
+#define READER_LINE_MAX   140
+#define READER_WIDTH     52
+#define READER_ROWS      26
+#define SCREEN_ROWS      30
 
 static srl_device_t serial_device;
 static uint8_t srl_buffer[SRL_BUFFER_SIZE];
 static volatile bool configure_pending = false;
 static volatile bool disconnect_pending = false;
-static bool serial_ready = false;       /* srl_Open succeeded */
-static bool link_verified = false;      /* full two-way handshake completed */
+static bool serial_ready = false;
+static bool link_verified = false;
 
 static char serial_line[SERIAL_LINE_SIZE];
 static unsigned serial_line_len = 0;
@@ -43,80 +44,88 @@ static bool reader_mode = false;
 static char reader_lines[READER_LINE_MAX][READER_WIDTH + 1];
 static unsigned reader_line_count = 0;
 static unsigned reader_scroll = 0;
+static unsigned menu_selection = 0;
 
-/* CE OS scan-code map used by the previous working input implementation. */
-static const char key_chars[] =
+/* This is the standard CEdev scan-code-to-ALPHA-character map. */
+static const char alpha_chars[] =
     "\0\0\0\0\0\0\0\0\0\0\"WRMH\0\0?[VQLG\0\0:ZUPKFC\0 YTOJEB\0\0 XSNIDA\0\0\0\0\0\0\0\0";
 
-static usb_error_t handle_usb_event(
-    usb_event_t event,
-    void *event_data,
-    usb_callback_data_t *callback_data
-) {
-    usb_error_t error = srl_UsbEventCallback(event, event_data, callback_data);
-    if (error != USB_SUCCESS) return error;
-
-    if (event == USB_HOST_CONFIGURE_EVENT) {
-        configure_pending = true;
-    } else if (event == USB_DEVICE_DISCONNECTED_EVENT) {
-        usb_device_t device = event_data;
-        if (device == serial_device.dev) {
-            srl_Close(&serial_device);
-            disconnect_pending = true;
-        }
-    }
-    return USB_SUCCESS;
+/*
+ * Use pixel-positioned small-font drawing, not homescreen cursor rows.
+ * The homescreen cursor API can wrap at the bottom edge when a long row is
+ * cleared. The CE display is 320x240; small-font rows are 8 pixels high.
+ */
+static void draw_line(unsigned row, const char *text) {
+    if (row >= SCREEN_ROWS || !text) return;
+    os_FontDrawText(text, 0, (uint8_t)(row * 8));
 }
 
-/* Clear the whole text row before drawing. This prevents stale trailing
- * characters from previous, longer labels from appearing to float. */
-static void screen_line(unsigned row, const char *text) {
-    os_SetCursorPos(row, 0);
-    os_PutStrFull("                                                ");
-    os_SetCursorPos(row, 0);
-    if (text) os_PutStrFull(text);
+static void clear_screen(void) {
+    os_ClrLCDFull();
 }
 
 static void show_home(const char *status) {
-    os_ClrHome();
-    screen_line(0, "CALC2COMPUTER / TI-84 CE");
-    if (link_verified) screen_line(2, "LINK: VERIFIED BOTH WAYS");
-    else if (serial_ready) screen_line(2, "USB: OPEN - VERIFYING");
-    else screen_line(2, "USB: WAITING FOR COMPUTER");
-    screen_line(4, status ? status : "Ready.");
-    screen_line(6, "2ND  - Ask Duck.ai");
-    screen_line(8, "ALPHA - Web search");
-    screen_line(10, "ENTER - Open reader");
-    screen_line(12, "UP/DOWN - Scroll reader");
-    screen_line(14, "CLEAR - Exit program");
-    screen_line(16, "Open Calc2Computer web app.");
-    screen_line(18, "Select this USB device there.");
+    static const char *items[] = {
+        "Ask Duck.ai",
+        "Search the web",
+        "Read latest answer",
+        "Start a new chat",
+        "Connection status"
+    };
+    unsigned i;
+    char line[56];
+
+    clear_screen();
+    draw_line(0, "CALC2COMPUTER  /  TI-84 PLUS CE");
+    draw_line(2, link_verified ? "USB LINK: VERIFIED" :
+                 (serial_ready ? "USB OPEN - VERIFYING LINK" : "USB: WAITING FOR COMPUTER"));
+    draw_line(4, status ? status : "Ready");
+    draw_line(6, "MAIN MENU  -  UP/DOWN + ENTER");
+    for (i = 0; i < 5; i++) {
+        sprintf(line, "%c %s", i == menu_selection ? '>' : ' ', items[i]);
+        draw_line(8 + i * 2, line);
+    }
+    draw_line(20, "ALPHA: letters   2ND+ALPHA: lock");
+    draw_line(22, "ENTER: select   CLEAR: exit");
+    draw_line(24, "Questions continue in the same chat.");
+    draw_line(26, "Use menu item 4 to start a fresh chat.");
 }
 
 static void rebuild_reader_lines(void) {
     unsigned pos = 0;
     reader_line_count = 0;
+
     while (pos < answer_len && reader_line_count < READER_LINE_MAX) {
         unsigned start = pos;
         unsigned end = pos;
         unsigned last_space = (unsigned)-1;
-        while (end < answer_len && answer[end] != '\n' && end - start < READER_WIDTH) {
+
+        while (end < answer_len && answer[end] != '\n' &&
+               end - start < READER_WIDTH) {
             if (answer[end] == ' ') last_space = end;
             end++;
         }
-        if (end < answer_len && answer[end] != '\n' && end - start == READER_WIDTH &&
-            last_space != (unsigned)-1 && last_space > start) end = last_space;
 
-        unsigned length = end - start;
-        if (length > READER_WIDTH) length = READER_WIDTH;
-        memcpy(reader_lines[reader_line_count], answer + start, length);
-        reader_lines[reader_line_count][length] = '\0';
-        reader_line_count++;
+        if (end < answer_len && answer[end] != '\n' &&
+            end - start == READER_WIDTH &&
+            last_space != (unsigned)-1 && last_space > start) {
+            end = last_space;
+        }
+
+        {
+            unsigned length = end - start;
+            if (length > READER_WIDTH) length = READER_WIDTH;
+            memcpy(reader_lines[reader_line_count], answer + start, length);
+            reader_lines[reader_line_count][length] = '\0';
+            reader_line_count++;
+        }
+
         pos = end;
         while (pos < answer_len && answer[pos] == ' ') pos++;
         if (pos < answer_len && answer[pos] == '\n') pos++;
     }
-    if (reader_line_count == 0) {
+
+    if (!reader_line_count) {
         strcpy(reader_lines[0], "No answer text received.");
         reader_line_count = 1;
     }
@@ -125,19 +134,19 @@ static void rebuild_reader_lines(void) {
 
 static void render_reader(void) {
     unsigned i;
-    char page_info[40];
-    os_ClrHome();
-    screen_line(0, "CALC2COMPUTER READER");
+    char page_info[56];
+
+    clear_screen();
+    draw_line(0, "CALC2COMPUTER  /  ANSWER READER");
     for (i = 0; i < READER_ROWS; i++) {
         unsigned line_index = reader_scroll + i;
-        screen_line(i + 1, line_index < reader_line_count ? reader_lines[line_index] : "");
+        if (line_index < reader_line_count) draw_line(i + 1, reader_lines[line_index]);
     }
-    screen_line(27, "2ND: HOME   CLEAR: EXIT");
-    sprintf(page_info, "PAGE %u/%u  %u CHARS",
-            reader_scroll / READER_ROWS + 1,
-            (reader_line_count + READER_ROWS - 1) / READER_ROWS,
-            answer_len);
-    screen_line(29, page_info);
+    draw_line(28, "UP/DOWN: line   LEFT/RIGHT: page");
+    draw_line(29, "2ND: menu   CLEAR: exit");
+    sprintf(page_info, "LINE %u/%u  %u CHARS",
+        reader_scroll + 1, reader_line_count, answer_len);
+    draw_line(27, page_info);
 }
 
 static bool send_serial_line(const char *line) {
@@ -145,9 +154,11 @@ static bool send_serial_line(const char *line) {
     size_t length = strlen(line);
     size_t sent = 0;
     unsigned attempts = 0;
+
     if (!serial_ready || length + 1 > sizeof(output)) return false;
     memcpy(output, line, length);
     output[length++] = '\n';
+
     while (sent < length && attempts < 100) {
         int written = srl_Write(&serial_device, output + sent, length - sent);
         if (written < 0) return false;
@@ -172,22 +183,24 @@ static void handle_data_payload(const char *payload) {
             else if (payload[1] == '~') append_answer_char('~');
             else append_answer_char(payload[1]);
             payload += 2;
-        } else append_answer_char(*payload++);
+        } else {
+            append_answer_char(*payload++);
+        }
     }
 }
 
 static void handle_serial_line(const char *line) {
     if (strcmp(line, "APP_HELLO") == 0 && serial_ready) {
-        if (send_serial_line("CALC_CONFIRM")) show_home("Computer replied. Confirming link...");
+        if (send_serial_line("CALC_CONFIRM")) show_home("Computer replied; confirming link...");
     } else if (strcmp(line, "APP_ACK") == 0 && serial_ready) {
         link_verified = true;
-        show_home("Two-way connection verified!");
+        show_home("Two-way USB connection verified.");
     } else if (strcmp(line, "A_BEGIN") == 0) {
         answer_len = 0;
         answer[0] = '\0';
         receiving_answer = true;
         reader_mode = false;
-        show_home("Receiving answer...");
+        show_home("Receiving answer from computer...");
     } else if (strncmp(line, "A_DATA|", 7) == 0 && receiving_answer) {
         handle_data_payload(line + 7);
     } else if (strcmp(line, "A_END") == 0 && receiving_answer) {
@@ -215,119 +228,261 @@ static void poll_serial(void) {
     char incoming[80];
     int count = srl_Read(&serial_device, incoming, sizeof(incoming));
     int i;
+
     if (count < 0) {
         serial_ready = false;
         link_verified = false;
-        show_home("Serial read error. Reconnect.");
+        show_home("Serial read error. Reconnect USB.");
         return;
     }
+
     for (i = 0; i < count; i++) {
-        char c = incoming[i];
-        if (c == '\r') continue;
-        if (c == '\n') {
+        char ch = incoming[i];
+        if (ch == '\r') continue;
+        if (ch == '\n') {
             serial_line[serial_line_len] = '\0';
             if (serial_line_len) handle_serial_line(serial_line);
             serial_line_len = 0;
         } else if (serial_line_len < sizeof(serial_line) - 1) {
-            serial_line[serial_line_len++] = c;
-        } else serial_line_len = 0;
+            serial_line[serial_line_len++] = ch;
+        } else {
+            serial_line_len = 0;
+        }
     }
 }
 
-static void draw_input(const char *prompt, const char *value) {
-    os_ClrHome();
-    screen_line(0, "CALC2COMPUTER INPUT");
-    screen_line(3, prompt);
-    screen_line(6, "> ");
-    screen_line(7, value);
-    screen_line(12, "ENTER: SEND");
-    screen_line(14, "DEL: BACKSPACE");
-    screen_line(16, "CLEAR: CANCEL");
+static char plain_key_character(uint8_t key) {
+    switch (key) {
+        case sk_0: return '0'; case sk_1: return '1';
+        case sk_2: return '2'; case sk_3: return '3';
+        case sk_4: return '4'; case sk_5: return '5';
+        case sk_6: return '6'; case sk_7: return '7';
+        case sk_8: return '8'; case sk_9: return '9';
+        case sk_Add: return '+'; case sk_Sub: return '-';
+        case sk_Mul: return '*'; case sk_Div: return '/';
+        case sk_DecPnt: return '.'; case sk_Comma: return ',';
+        case sk_LParen: return '('; case sk_RParen: return ')';
+        case sk_Power: return '^'; case sk_GraphVar: return 'x';
+        case sk_Chs: return '-';
+        default: return 0;
+    }
+}
+
+static void draw_input(const char *prompt, const char *value,
+                       unsigned cursor, bool alpha_lock, bool alpha_once) {
+    char visible[QUESTION_MAX + 3];
+    char line1[READER_WIDTH + 1];
+    char line2[READER_WIDTH + 1];
+    unsigned length = (unsigned)strlen(value);
+    unsigned i, out = 0;
+
+    for (i = 0; i < length && out < QUESTION_MAX + 1; i++) {
+        if (i == cursor) visible[out++] = '|';
+        visible[out++] = value[i];
+    }
+    if (cursor == length && out < QUESTION_MAX + 2) visible[out++] = '|';
+    visible[out] = '\0';
+
+    clear_screen();
+    draw_line(0, "CALC2COMPUTER  /  INPUT");
+    draw_line(3, prompt);
+    strncpy(line1, visible, READER_WIDTH);
+    line1[READER_WIDTH] = '\0';
+    draw_line(6, line1);
+    if (strlen(visible) > READER_WIDTH) {
+        strncpy(line2, visible + READER_WIDTH, READER_WIDTH);
+        line2[READER_WIDTH] = '\0';
+        draw_line(7, line2);
+    }
+    draw_line(12, alpha_lock ? "ALPHA LOCK: ON" :
+                 (alpha_once ? "ALPHA: NEXT KEY IS A LETTER" : "ALPHA: OFF"));
+    draw_line(16, "ALPHA: one letter   2ND then ALPHA: lock");
+    draw_line(18, "LEFT/RIGHT: move cursor");
+    draw_line(20, "DEL: backspace   ENTER: send");
+    draw_line(22, "CLEAR: cancel input");
 }
 
 static bool get_text_input(const char *prompt, char *out, unsigned max_len) {
     unsigned length = 0;
+    unsigned cursor = 0;
     uint8_t key;
+    bool alpha_once = false;
+    bool alpha_lock = false;
+    bool second_pending = false;
+
     out[0] = '\0';
-    draw_input(prompt, out);
+    draw_input(prompt, out, cursor, alpha_lock, alpha_once);
+
     while (1) {
         usb_HandleEvents();
         if (serial_ready) poll_serial();
+
         key = os_GetCSC();
+        if (!key) continue;
+
         if (key == sk_Enter) break;
         if (key == sk_Clear) return false;
-        if (key == sk_Del) {
-            if (length) out[--length] = '\0';
-            draw_input(prompt, out);
+
+        if (key == sk_2nd) {
+            second_pending = true;
             continue;
         }
-        if (key < sizeof(key_chars) - 1 && key_chars[key] && length < max_len) {
-            out[length++] = key_chars[key];
-            out[length] = '\0';
-            draw_input(prompt, out);
+
+        if (key == sk_Alpha) {
+            if (second_pending) {
+                alpha_lock = !alpha_lock;
+                alpha_once = false;
+            } else if (alpha_lock) {
+                alpha_lock = false;
+                alpha_once = false;
+            } else {
+                alpha_once = true;
+            }
+            second_pending = false;
+            draw_input(prompt, out, cursor, alpha_lock, alpha_once);
+            continue;
         }
+        second_pending = false;
+
+        if (key == sk_Del) {
+            if (cursor < length) {
+                memmove(out + cursor, out + cursor + 1, length - cursor);
+                length--;
+                out[length] = '\0';
+            } else if (cursor > 0) {
+                cursor--;
+                memmove(out + cursor, out + cursor + 1, length - cursor);
+                length--;
+                out[length] = '\0';
+            }
+            draw_input(prompt, out, cursor, alpha_lock, alpha_once);
+            continue;
+        }
+        if (key == sk_Left) {
+            if (cursor) cursor--;
+            draw_input(prompt, out, cursor, alpha_lock, alpha_once);
+            continue;
+        }
+        if (key == sk_Right) {
+            if (cursor < length) cursor++;
+            draw_input(prompt, out, cursor, alpha_lock, alpha_once);
+            continue;
+        }
+
+        {
+            char ch = 0;
+            if ((alpha_once || alpha_lock) &&
+                key < sizeof(alpha_chars) - 1 && alpha_chars[key]) {
+                ch = alpha_chars[key];
+            } else {
+                ch = plain_key_character(key);
+            }
+
+            if (ch && length < max_len) {
+                memmove(out + cursor + 1, out + cursor, length - cursor + 1);
+                out[cursor++] = ch;
+                length++;
+            }
+        }
+
+        if (alpha_once) alpha_once = false;
+        draw_input(prompt, out, cursor, alpha_lock, alpha_once);
     }
+
     return length > 0;
 }
 
-static void start_question(bool is_search) {
-    char question[QUESTION_MAX + 1];
+static void start_request(bool is_search) {
+    char query[QUESTION_MAX + 1];
     char command[TX_LINE_SIZE];
+
     if (!link_verified) {
-        show_home("Wait for verified computer link.");
+        show_home("Wait for the verified computer link first.");
         return;
     }
-    if (!get_text_input(is_search ? "WEB SEARCH QUERY:" : "ASK DUCK.AI:", question, QUESTION_MAX)) {
+    if (!get_text_input(is_search ? "DUCKDUCKGO SEARCH QUERY:" : "ASK DUCK.AI:",
+                        query, QUESTION_MAX)) {
         show_home("Input cancelled.");
         return;
     }
-    sprintf(command, "%s|%s", is_search ? "S" : "Q", question);
-    if (send_serial_line(command)) show_home(is_search ? "Search sent to computer." : "Question sent. Waiting for AI...");
-    else show_home("Could not send. Check USB link.");
+
+    sprintf(command, "%s|%s", is_search ? "S" : "Q", query);
+    if (send_serial_line(command)) {
+        show_home(is_search ? "Searching DuckDuckGo..." : "Sending to current Duck.ai chat...");
+    } else {
+        show_home("Could not send. Check USB connection.");
+    }
+}
+
+static usb_error_t handle_usb_event(
+    usb_event_t event,
+    void *event_data,
+    usb_callback_data_t *callback_data
+) {
+    usb_error_t error = srl_UsbEventCallback(event, event_data, callback_data);
+    if (error != USB_SUCCESS) return error;
+
+    if (event == USB_HOST_CONFIGURE_EVENT) {
+        configure_pending = true;
+    } else if (event == USB_DEVICE_DISCONNECTED_EVENT) {
+        usb_device_t device = event_data;
+        if (device == serial_device.dev) {
+            srl_Close(&serial_device);
+            disconnect_pending = true;
+        }
+    }
+    return USB_SUCCESS;
 }
 
 int main(void) {
     uint8_t key;
+
     os_FontSelect(os_SmallFont);
-    os_ClrHome();
-    screen_line(0, "CALC2COMPUTER");
-    screen_line(2, "Initializing USB...");
+    clear_screen();
+    draw_line(0, "CALC2COMPUTER");
+    draw_line(2, "Initializing USB...");
 
     {
         usb_error_t error = usb_Init(handle_usb_event, NULL,
             srl_GetCDCStandardDescriptors(), USB_DEFAULT_INIT_FLAGS);
         if (error != USB_SUCCESS) {
-            os_ClrHome();
-            screen_line(0, "USB INIT FAILED");
-            screen_line(2, "Check CEdev libraries.");
+            clear_screen();
+            draw_line(0, "USB INIT FAILED");
+            draw_line(2, "Check CEdev USB libraries.");
             while (os_GetCSC() != sk_Clear) usb_HandleEvents();
             usb_Cleanup();
             return 1;
         }
     }
 
-    show_home("Waiting for web app...");
+    show_home("Waiting for the web app...");
     while (1) {
         usb_HandleEvents();
+
         if (configure_pending && !serial_ready) {
             usb_device_t host;
             srl_error_t error;
             configure_pending = false;
             host = usb_FindDevice(NULL, NULL, USB_SKIP_HUBS);
+
             if (host) {
-                error = srl_Open(&serial_device, host, srl_buffer, sizeof(srl_buffer), SRL_INTERFACE_ANY, SERIAL_BAUD);
+                error = srl_Open(&serial_device, host, srl_buffer,
+                    sizeof(srl_buffer), SRL_INTERFACE_ANY, SERIAL_BAUD);
                 if (error == SRL_SUCCESS) {
                     serial_ready = true;
                     link_verified = false;
-                    show_home("USB open. Verifying both ways...");
+                    show_home("USB open. Verifying both directions...");
                     send_serial_line("CALC_HELLO");
                 } else {
                     char message[48];
                     sprintf(message, "Serial open error: %d", error);
                     show_home(message);
                 }
-            } else show_home("USB host not found. Replug.");
+            } else {
+                show_home("USB host not found. Replug the cable.");
+            }
         }
+
         if (disconnect_pending) {
             disconnect_pending = false;
             serial_ready = false;
@@ -335,24 +490,70 @@ int main(void) {
             receiving_answer = false;
             show_home("USB disconnected. Waiting...");
         }
+
         if (serial_ready) poll_serial();
+
         key = os_GetCSC();
         if (key == sk_Clear) break;
+
         if (reader_mode) {
-            if (key == sk_Up && reader_scroll > 0) { reader_scroll--; render_reader(); }
-            else if (key == sk_Down && reader_scroll + READER_ROWS < reader_line_count) { reader_scroll++; render_reader(); }
-            else if (key == sk_2nd) { reader_mode = false; show_home("Reader closed."); }
-        } else if (key == sk_2nd) start_question(false);
-        else if (key == sk_Alpha) start_question(true);
-        else if (key == sk_Enter && answer_len) {
-            rebuild_reader_lines();
-            reader_scroll = 0;
-            reader_mode = true;
-            render_reader();
+            if (key == sk_Up && reader_scroll > 0) {
+                reader_scroll--;
+                render_reader();
+            } else if (key == sk_Down &&
+                       reader_scroll + READER_ROWS < reader_line_count) {
+                reader_scroll++;
+                render_reader();
+            } else if (key == sk_Left && reader_scroll > 0) {
+                reader_scroll = reader_scroll > READER_ROWS ?
+                    reader_scroll - READER_ROWS : 0;
+                render_reader();
+            } else if (key == sk_Right &&
+                       reader_scroll + READER_ROWS < reader_line_count) {
+                reader_scroll += READER_ROWS;
+                if (reader_scroll + READER_ROWS > reader_line_count)
+                    reader_scroll = reader_line_count - READER_ROWS;
+                render_reader();
+            } else if (key == sk_2nd) {
+                reader_mode = false;
+                show_home("Back at the main menu.");
+            }
+        } else {
+            if (key == sk_Up) {
+                menu_selection = menu_selection ? menu_selection - 1 : 4;
+                show_home("Use UP/DOWN to choose an action.");
+            } else if (key == sk_Down) {
+                menu_selection = (menu_selection + 1) % 5;
+                show_home("Use UP/DOWN to choose an action.");
+            } else if (key == sk_Enter) {
+                switch (menu_selection) {
+                    case 0: start_request(false); break;
+                    case 1: start_request(true); break;
+                    case 2:
+                        if (answer_len) {
+                            rebuild_reader_lines();
+                            reader_scroll = 0;
+                            reader_mode = true;
+                            render_reader();
+                        } else show_home("No answer yet. Ask Duck.ai first.");
+                        break;
+                    case 3:
+                        if (link_verified && send_serial_line("NEW_CHAT"))
+                            show_home("Starting a fresh Duck.ai chat...");
+                        else show_home("Connect the web app before starting a chat.");
+                        break;
+                    case 4:
+                        show_home(link_verified ? "USB connection verified." :
+                            (serial_ready ? "USB open; handshake pending." :
+                             "USB is not connected."));
+                        break;
+                }
+            }
         }
     }
+
     if (serial_ready) srl_Close(&serial_device);
     usb_Cleanup();
-    os_ClrHome();
+    clear_screen();
     return 0;
 }
