@@ -269,34 +269,51 @@ static char plain_key_character(uint8_t key) {
     }
 }
 
-static void draw_input(const char *prompt, const char *value,
-                       unsigned cursor, bool alpha_lock, bool alpha_once) {
-    char visible[QUESTION_MAX + 3];
-    char line1[READER_WIDTH + 1];
-    char line2[READER_WIDTH + 1];
-    unsigned length = (unsigned)strlen(value);
-    unsigned i, out = 0;
+#define INPUT_CHAR_WIDTH 6
+#define INPUT_LINE_WIDTH 48
+#define INPUT_TEXT_Y 48
+#define INPUT_TEXT_STEP 9
 
+static unsigned make_input_visible(const char *value, unsigned cursor, char *visible) {
+    unsigned length = (unsigned)strlen(value), i, out = 0;
     for (i = 0; i < length && out < QUESTION_MAX + 1; i++) {
         if (i == cursor) visible[out++] = '|';
         visible[out++] = value[i];
     }
     if (cursor == length && out < QUESTION_MAX + 2) visible[out++] = '|';
     visible[out] = '\0';
+    return out;
+}
 
+static void draw_input_cells(const char *value, unsigned cursor,
+                             unsigned first, unsigned end) {
+    char visible[QUESTION_MAX + 3];
+    unsigned length = make_input_visible(value, cursor, visible);
+    unsigned i;
+    if (end < length) end = length;
+    for (i = first; i < end; i++) {
+        char glyph[2];
+        unsigned row = i / INPUT_LINE_WIDTH;
+        unsigned col = i % INPUT_LINE_WIDTH;
+        glyph[0] = i < length ? visible[i] : ' ';
+        glyph[1] = '\0';
+        os_FontDrawText(glyph, (uint8_t)(col * INPUT_CHAR_WIDTH),
+                        (uint8_t)(INPUT_TEXT_Y + row * INPUT_TEXT_STEP));
+    }
+}
+
+static void draw_input_status(bool alpha_lock, bool alpha_once) {
+    draw_line(12, alpha_lock ? "ALPHA LOCK: ON" :
+        (alpha_once ? "ALPHA: NEXT KEY IS A LETTER" : "ALPHA: OFF"));
+}
+
+static void draw_input(const char *prompt, const char *value,
+                       unsigned cursor, bool alpha_lock, bool alpha_once) {
     clear_screen();
     draw_line(0, "CALC2COMPUTER  /  INPUT");
     draw_line(3, prompt);
-    strncpy(line1, visible, READER_WIDTH);
-    line1[READER_WIDTH] = '\0';
-    draw_line(6, line1);
-    if (strlen(visible) > READER_WIDTH) {
-        strncpy(line2, visible + READER_WIDTH, READER_WIDTH);
-        line2[READER_WIDTH] = '\0';
-        draw_line(7, line2);
-    }
-    draw_line(12, alpha_lock ? "ALPHA LOCK: ON" :
-                 (alpha_once ? "ALPHA: NEXT KEY IS A LETTER" : "ALPHA: OFF"));
+    draw_input_cells(value, cursor, 0, QUESTION_MAX + 2);
+    draw_input_status(alpha_lock, alpha_once);
     draw_line(16, "ALPHA: one letter   2ND then ALPHA: lock");
     draw_line(18, "LEFT/RIGHT: move cursor");
     draw_line(20, "DEL: backspace   ENTER: send");
@@ -340,12 +357,14 @@ static bool get_text_input(const char *prompt, char *out, unsigned max_len) {
                 alpha_once = true;
             }
             second_pending = false;
-            draw_input(prompt, out, cursor, alpha_lock, alpha_once);
+            draw_input_status(alpha_lock, alpha_once);
             continue;
         }
         second_pending = false;
 
         if (key == sk_Del) {
+            unsigned old_cursor = cursor;
+            unsigned old_visible = make_input_visible(out, cursor, serial_line);
             if (cursor < length) {
                 memmove(out + cursor, out + cursor + 1, length - cursor);
                 length--;
@@ -356,22 +375,30 @@ static bool get_text_input(const char *prompt, char *out, unsigned max_len) {
                 length--;
                 out[length] = '\0';
             }
-            draw_input(prompt, out, cursor, alpha_lock, alpha_once);
+            {
+                unsigned now_visible = make_input_visible(out, cursor, serial_line);
+                unsigned first = old_cursor < cursor ? old_cursor : cursor;
+                unsigned end = old_visible > now_visible ? old_visible : now_visible;
+                draw_input_cells(out, cursor, first, end);
+            }
             continue;
         }
-        if (key == sk_Left) {
-            if (cursor) cursor--;
-            draw_input(prompt, out, cursor, alpha_lock, alpha_once);
-            continue;
-        }
-        if (key == sk_Right) {
-            if (cursor < length) cursor++;
-            draw_input(prompt, out, cursor, alpha_lock, alpha_once);
+        if (key == sk_Left || key == sk_Right) {
+            unsigned old_cursor = cursor;
+            if (key == sk_Left && cursor) cursor--;
+            if (key == sk_Right && cursor < length) cursor++;
+            {
+                unsigned first = old_cursor < cursor ? old_cursor : cursor;
+                unsigned end = (old_cursor > cursor ? old_cursor : cursor) + 1;
+                draw_input_cells(out, cursor, first, end);
+            }
             continue;
         }
 
         {
             char ch = 0;
+            unsigned old_cursor = cursor;
+            unsigned old_visible = make_input_visible(out, cursor, serial_line);
             if ((alpha_once || alpha_lock) &&
                 key < sizeof(alpha_chars) - 1 && alpha_chars[key]) {
                 ch = alpha_chars[key];
@@ -386,8 +413,13 @@ static bool get_text_input(const char *prompt, char *out, unsigned max_len) {
             }
         }
 
+            {
+                unsigned now_visible = make_input_visible(out, cursor, serial_line);
+                unsigned end = old_visible > now_visible ? old_visible : now_visible;
+                draw_input_cells(out, cursor, old_cursor, end);
+            }
         if (alpha_once) alpha_once = false;
-        draw_input(prompt, out, cursor, alpha_lock, alpha_once);
+        draw_input_status(alpha_lock, alpha_once);
     }
 
     return length > 0;
