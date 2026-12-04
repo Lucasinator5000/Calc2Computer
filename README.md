@@ -74,8 +74,8 @@ All lines end with `\n` at 9600 baud.
 
 | Direction | Line | Meaning |
 |---|---|---|
-| Calculator → web | `Q|question` | Ask Duck.ai |
-| Calculator → web | `S|query` | Open DuckDuckGo search |
+| Calculator → web | `Q|question` | Ask in the current Duck.ai chat |
+| Calculator → web | `S|query` | Search DuckDuckGo and return extracted results |\n| Calculator → web | `NEW_CHAT` | Start a fresh Duck.ai conversation |
 | Web → calculator | `A_BEGIN` | Begin answer |
 | Web → calculator | `A_DATA|text` | Answer chunk |
 | Web → calculator | `A_END` | Finish answer |
@@ -87,7 +87,7 @@ Within `A_DATA`, `~~` represents a literal tilde and `~n` represents a newline.
 
 - Duck.ai is a website, not a documented automation API. Its page layout can change; the extension's input detection and answer capture are best-effort and may need updating if Duck.ai changes its UI.
 - The extension does not bypass sign-in, safety checks, rate limits, or other Duck.ai behavior.
-- DuckDuckGo search opens the results page; it does not currently extract search-result text.
+- DuckDuckGo result extraction is best-effort and depends on the current search-page layout. Results are returned to the web app and can be transferred to the calculator reader.
 - GitHub Pages serves only the web app. The extension must still be installed locally in Chromium/Chrome.
 - The calculator source is based on the previously working CEdev `usbdrvce`/`srldrvce` setup, but must be compiled against the exact CEdev/library versions installed on your machine. Hardware behavior cannot be verified from this package alone.
-- The calculator display redraws clear each text row before printing, preventing stale trailing characters from remaining visible.
+- The calculator UI uses pixel-positioned small-font drawing, a scrollable answer reader, a navigable menu, and TI-style one-shot ALPHA / ALPHA-lock text entry.
