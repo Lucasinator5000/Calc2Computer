@@ -23,13 +23,23 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Install CEdev toolchain
-        uses: gavinhsmith/setup-ti84-ce-toolchain@v1
-        with:
-          version: v14.2
+      - name: Install official CEdev toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          CEDEV_ARCHIVE="$RUNNER_TEMP/CEdev-Linux.tar.gz"
+          curl --fail --location --retry 3 \
+            https://github.com/CE-Programming/toolchain/releases/download/v15.0/CEdev-Linux.tar.gz \
+            --output "$CEDEV_ARCHIVE"
+          tar -xzf "$CEDEV_ARCHIVE" -C "$RUNNER_TEMP"
+          test -d "$RUNNER_TEMP/CEdev/bin"
+          chmod +x "$RUNNER_TEMP"/CEdev/bin/*
+          echo "$RUNNER_TEMP/CEdev/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/CEdev/bin/ez80-clang" --version
+          "$RUNNER_TEMP/CEdev/bin/cedev-config" --makefile
 
       - name: Build TI-84 Plus CE program
-        run: make V=1
+        run: make clean && make V=1
 
       - name: Verify calculator program
         run: test -s bin/CALC2PC.8xp
