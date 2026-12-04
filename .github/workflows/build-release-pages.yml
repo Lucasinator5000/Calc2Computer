@@ -1,0 +1,110 @@
+name: Calc2Computer CI, Pages, and Releases
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: calc2computer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build calculator and extension package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install CEdev toolchain
+        uses: gavinhsmith/setup-ti84-ce-toolchain@v1
+        with:
+          version: v14.2
+
+      - name: Build TI-84 Plus CE program
+        run: make V=1
+
+      - name: Verify calculator program
+        run: test -s bin/CALC2PC.8xp
+
+      - name: Package release downloads
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp bin/CALC2PC.8xp dist/
+          (cd extension && zip -qr ../dist/Calc2Computer-Extension.zip .)
+          zip -qr dist/Calc2Computer-Source.zip             index.html Makefile README.md src extension .github
+          cat > dist/INSTALL-EXTENSION.txt <<'EOF'
+          Calc2Computer Extension
+          1. Download and extract Calc2Computer-Extension.zip.
+          2. Open chrome://extensions in Chrome or Chromium.
+          3. Enable Developer mode.
+          4. Click Load unpacked.
+          5. Select the extracted extension folder.
+          6. Open the Calc2Computer GitHub Pages website.
+          EOF
+          ls -lh dist
+
+      - name: Upload build outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: calc2computer-build
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+  deploy-pages:
+    name: Deploy GitHub Pages website
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload website
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+
+      - name: Deploy website
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  publish-release:
+    name: Publish release downloads
+    needs: build
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build outputs
+        uses: actions/download-artifact@v4
+        with:
+          name: calc2computer-build
+          path: dist
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('build-{0}', github.run_number) }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('Calc2Computer Build {0}', github.run_number) }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          generate_release_notes: true
+          files: |
+            dist/CALC2PC.8xp
+            dist/Calc2Computer-Extension.zip
+            dist/Calc2Computer-Source.zip
+            dist/INSTALL-EXTENSION.txt
