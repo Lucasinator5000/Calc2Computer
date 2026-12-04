@@ -414,7 +414,6 @@ static bool get_text_input(const char *prompt, char *out, unsigned max_len) {
                 out[cursor++] = ch;
                 length++;
             }
-        }
 
             {
                 char visible_after[QUESTION_MAX + 3];
@@ -422,6 +421,7 @@ static bool get_text_input(const char *prompt, char *out, unsigned max_len) {
                 unsigned end = old_visible > now_visible ? old_visible : now_visible;
                 draw_input_cells(out, cursor, old_cursor, end);
             }
+        }
         if (alpha_once) alpha_once = false;
         draw_input_status(alpha_lock, alpha_once);
     }
