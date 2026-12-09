@@ -93,10 +93,18 @@ Within `A_DATA`, `~~` represents a literal tilde and `~n` represents a newline.
 - The calculator UI uses pixel-positioned small-font drawing, a scrollable answer reader, a navigable menu, and TI-style one-shot ALPHA / ALPHA-lock text entry.
 
 
-## Calc2Computer 1.3.0 reliability update
+## Calc2Computer 1.4.0 reliability update
 
 - Duck.ai requests now run inside a dedicated Duck.ai page content script.
 - The website receives an immediate job acknowledgement; the answer is delivered separately when the page observer detects a completed response. This avoids holding the original extension message channel open during AI generation.
 - Install the extension by extracting the complete `Calc2Computer-Extension.zip` folder and loading that folder with Developer mode enabled at `chrome://extensions`.
 - After updating, click Reload on the extension and refresh the Calc2Computer GitHub Pages tab. Existing Duck.ai tabs should be refreshed too so the new Duck.ai content script is loaded.
 - Calculator full-screen views clear before drawing. Text rows are clipped to the display width, and the answer reader uses fixed vertical spacing to prevent line collisions.
+
+
+## Calc2Computer 1.4.0 display and answer-capture update
+
+- Duck.ai answer extraction now targets Duck.ai's assistant-turn elements (including the `-assistant-message-` IDs) and waits for the assistant response to finish streaming before returning it.
+- Existing assistant messages are recorded before submission so the extension only forwards the new answer for the current question.
+- The calculator uses a more conservative fixed-pitch layout: 38-character reader/input rows, 12-pixel vertical spacing, and normalized incoming line endings/control characters.
+- The GitHub Actions build is the compile check; the new screen spacing still needs to be confirmed on the physical calculator.
