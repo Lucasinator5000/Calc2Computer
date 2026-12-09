@@ -43,7 +43,7 @@ async function startDuckAIJob(message, sender) {
   if (!sender.tab?.id) throw new Error('Could not identify the Calc2Computer browser tab.');
 
   const tab = await getOrCreateChatTab();
-  await waitForTabComplete(tab.id, 30000);
+  await waitForTabComplete(tab.id, 15000);
   const jobId = 'duck-' + Date.now() + '-' + Math.random().toString(36).slice(2);
   const job = {
     appTabId: sender.tab.id,
