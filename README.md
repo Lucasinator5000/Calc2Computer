@@ -91,3 +91,12 @@ Within `A_DATA`, `~~` represents a literal tilde and `~n` represents a newline.
 - GitHub Pages serves only the web app. The extension must still be installed locally in Chromium/Chrome.
 - The calculator source is based on the previously working CEdev `usbdrvce`/`srldrvce` setup, but must be compiled against the exact CEdev/library versions installed on your machine. Hardware behavior cannot be verified from this package alone.
 - The calculator UI uses pixel-positioned small-font drawing, a scrollable answer reader, a navigable menu, and TI-style one-shot ALPHA / ALPHA-lock text entry.
+
+
+## Calc2Computer 1.3.0 reliability update
+
+- Duck.ai requests now run inside a dedicated Duck.ai page content script.
+- The website receives an immediate job acknowledgement; the answer is delivered separately when the page observer detects a completed response. This avoids holding the original extension message channel open during AI generation.
+- Install the extension by extracting the complete `Calc2Computer-Extension.zip` folder and loading that folder with Developer mode enabled at `chrome://extensions`.
+- After updating, click Reload on the extension and refresh the Calc2Computer GitHub Pages tab. Existing Duck.ai tabs should be refreshed too so the new Duck.ai content script is loaded.
+- Calculator full-screen views clear before drawing. Text rows are clipped to the display width, and the answer reader uses fixed vertical spacing to prevent line collisions.
