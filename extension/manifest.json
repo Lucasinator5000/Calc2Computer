@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Calc2Computer Bridge",
   "version": "1.4.0",
-  "description": "Connects Calc2Computer GitHub Pages to Duck.ai and DuckDuckGo.",
+  "description": "Calc2Computer 1.4.0 bridge with Duck.ai answer capture and TI-84 display fixes.",
   "permissions": [
     "tabs",
     "scripting",
