@@ -24,8 +24,8 @@
 #define QUESTION_MAX      92
 #define ANSWER_MAX        4800
 #define READER_LINE_MAX   140
-#define READER_WIDTH     48
-#define READER_ROWS      20
+#define READER_WIDTH     38
+#define READER_ROWS      16
 #define SCREEN_ROWS      30
 
 static srl_device_t serial_device;
@@ -55,7 +55,7 @@ static const char alpha_chars[] =
  * The homescreen cursor API can wrap at the bottom edge when a long row is
  * cleared. The CE display is 320x240; small-font rows are 8 pixels high.
  */
-#define SCREEN_COLUMNS 52
+#define SCREEN_COLUMNS 40
 
 static void draw_pixel_line(uint8_t y, const char *text, unsigned max_chars) {
     char blank[SCREEN_COLUMNS + 1];
@@ -162,7 +162,7 @@ static void render_reader(void) {
     for (i = 0; i < READER_ROWS; i++) {
         unsigned line_index = reader_scroll + i;
         if (line_index < reader_line_count)
-            draw_pixel_line((uint8_t)(16 + i * 9),
+            draw_pixel_line((uint8_t)(16 + i * 12),
                 reader_lines[line_index], READER_WIDTH);
     }
     sprintf(page_info, "LINE %u/%u  %u CHARS",
@@ -193,12 +193,15 @@ static bool send_serial_line(const char *line) {
 }
 
 static void append_answer_char(char c) {
+    /* Normalize incoming text before it reaches the fixed-pitch LCD renderer. */
+    if (c == '\r') return;
+    if (c == '\t') c = ' ';
+    if ((unsigned char)c < 32 && c != '\n') return;
     if (answer_len < ANSWER_MAX) {
         answer[answer_len++] = c;
         answer[answer_len] = '\0';
     }
 }
-
 static void handle_data_payload(const char *payload) {
     while (*payload) {
         if (*payload == '~' && payload[1]) {
@@ -291,10 +294,10 @@ static char plain_key_character(uint8_t key) {
     }
 }
 
-#define INPUT_CHAR_WIDTH 6
-#define INPUT_LINE_WIDTH 48
+#define INPUT_CHAR_WIDTH 8
+#define INPUT_LINE_WIDTH 38
 #define INPUT_TEXT_Y 48
-#define INPUT_TEXT_STEP 9
+#define INPUT_TEXT_STEP 12
 
 static unsigned make_input_visible(const char *value, unsigned cursor, char *visible) {
     unsigned length = (unsigned)strlen(value), i, out = 0;
