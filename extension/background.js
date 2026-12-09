@@ -5,8 +5,27 @@ const DDG = 'https://duckduckgo.com/';
 const CHAT_TAB_KEY = 'calc2computerDuckChatTab';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+const JOB_PREFIX = 'calc2computerDuckJob:';
+const DUCK_SOURCE = 'CALC2COMPUTER_DUCKAI';
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!message || message.source !== APP_SOURCE) return;
+  if (!message) return;
+
+  if (message.source === APP_SOURCE && message.type === 'ASK_DUCKAI') {
+    startDuckAIJob(message, sender).then(sendResponse).catch(error =>
+      sendResponse({ ok: false, error: error?.message || String(error) })
+    );
+    return true;
+  }
+
+  if (message.source === DUCK_SOURCE && message.type === 'DUCK_AI_RESULT') {
+    deliverDuckAIResult(message).then(() => sendResponse({ ok: true })).catch(error =>
+      sendResponse({ ok: false, error: error?.message || String(error) })
+    );
+    return true;
+  }
+
+  if (message.source !== APP_SOURCE) return;
   (async () => {
     try {
       const result = await handleAction(message.type, message.payload || {});
@@ -17,6 +36,64 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   })();
   return true;
 });
+
+async function startDuckAIJob(message, sender) {
+  const question = String(message.payload?.question || '').trim();
+  if (!question) throw new Error('Question is empty.');
+  if (!sender.tab?.id) throw new Error('Could not identify the Calc2Computer browser tab.');
+
+  const tab = await getOrCreateChatTab();
+  await waitForTabComplete(tab.id, 30000);
+  const jobId = 'duck-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+  const job = {
+    appTabId: sender.tab.id,
+    requestId: message.requestId || '',
+    duckTabId: tab.id,
+    createdAt: Date.now()
+  };
+  await chrome.storage.local.set({ [JOB_PREFIX + jobId]: job });
+
+  let acknowledged = false;
+  let lastError = null;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    try {
+      const response = await chrome.tabs.sendMessage(tab.id, {
+        source: DUCK_SOURCE,
+        type: 'ASK',
+        jobId,
+        question
+      });
+      if (response?.ok) { acknowledged = true; break; }
+      lastError = new Error(response?.error || 'Duck.ai content script rejected the request.');
+    } catch (error) {
+      lastError = error;
+      await sleep(350);
+    }
+  }
+  if (!acknowledged) {
+    await chrome.storage.local.remove(JOB_PREFIX + jobId);
+    throw new Error('Could not reach the Duck.ai page script. Reload the Duck.ai tab and try again. ' +
+      (lastError?.message || 'No content-script response.'));
+  }
+  return { ok: true, started: true, jobId };
+}
+
+async function deliverDuckAIResult(message) {
+  const key = JOB_PREFIX + String(message.jobId || '');
+  const saved = await chrome.storage.local.get(key);
+  const job = saved[key];
+  if (!job) return;
+  await chrome.storage.local.remove(key);
+  await chrome.tabs.sendMessage(job.appTabId, {
+    source: APP_SOURCE,
+    type: 'JOB_RESULT',
+    requestId: job.requestId,
+    ok: !!message.ok,
+    result: message.result || '',
+    error: message.error || ''
+  });
+}
+
 
 async function getSavedChatTab() {
   const saved = await chrome.storage.local.get(CHAT_TAB_KEY);
@@ -46,7 +123,7 @@ async function getOrCreateChatTab() {
   return rememberChatTab(tab);
 }
 
-async function waitForTabComplete(tabId, timeoutMs = 45000) {
+async function waitForTabComplete(tabId, timeoutMs = 30000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     let tab;
@@ -82,138 +159,9 @@ async function handleAction(type, payload) {
       await waitForTabComplete(tab.id);
       return await extractDuckDuckGoResults(tab.id, query);
     }
-    case 'ASK_DUCKAI':
-      return await askDuckAI(String(payload.question || '').trim());
     default:
       throw new Error('Unknown extension action: ' + type);
   }
-}
-
-async function askDuckAI(question) {
-  if (!question) throw new Error('Question is empty.');
-  const tab = await getOrCreateChatTab();
-  await waitForTabComplete(tab.id);
-  const baseline = await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    func: () => {
-      const nodes = [...document.querySelectorAll('[data-testid*="message"],[data-testid*="answer"],[data-role="assistant"],[class*="assistant"],[class*="message-content"]')];
-      const items = nodes.filter(el => {
-        const r = el.getBoundingClientRect();
-        const mark = ((el.getAttribute('data-testid') || '') + ' ' + (el.getAttribute('data-role') || '') + ' ' + String(el.className || '')).toLowerCase();
-        return r.width && r.height && (el.innerText || '').trim().length > 15 && !/user|prompt|question/.test(mark);
-      });
-      return items.length ? (items[items.length - 1].innerText || '').trim() : '';
-    }
-  });
-  const previousAnswer = String(baseline?.[0]?.result || '');
-  const submitted = await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    args: [question],
-    func: async prompt => {
-      const visible = el => {
-        const r = el.getBoundingClientRect(), s = getComputedStyle(el);
-        return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden' &&
-          !el.disabled && el.getAttribute('aria-disabled') !== 'true';
-      };
-      const readText = el => el.isContentEditable || el.getAttribute('role') === 'textbox'
-        ? (el.innerText || el.textContent || '') : (el.value || '');
-      const started = Date.now();
-      let input = null;
-      while (Date.now() - started < 45000) {
-        const candidates = [...document.querySelectorAll('textarea,[contenteditable="true"],[role="textbox"]')]
-          .filter(visible)
-          .filter(el => !/search|filter/i.test((el.getAttribute('aria-label') || '') + ' ' +
-            (el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('data-testid') || '')));
-        if (candidates.length) {
-          candidates.sort((a,b) => {
-            const score = el => /message|chat|prompt|ask/i.test((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('placeholder') || '')) ? 1 : 0;
-            return score(b)-score(a) || b.getBoundingClientRect().bottom-a.getBoundingClientRect().bottom;
-          });
-          input = candidates[0];
-          break;
-        }
-        await new Promise(r => setTimeout(r, 300));
-      }
-      if (!input) return {ok:false,error:'Duck.ai loaded, but no visible chat composer was found.'};
-      input.focus();
-      let inserted = false;
-      try {
-        if (input.isContentEditable || input.getAttribute('role') === 'textbox') {
-          const sel = window.getSelection(), range = document.createRange();
-          range.selectNodeContents(input); sel.removeAllRanges(); sel.addRange(range);
-          inserted = document.execCommand('insertText', false, prompt);
-        } else if (input.tagName === 'TEXTAREA') {
-          input.setRangeText(prompt, 0, input.value.length, 'end');
-          input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:prompt}));
-          inserted = true;
-        }
-      } catch (_) {}
-      if (!inserted || readText(input).trim() !== prompt.trim()) {
-        if (input.isContentEditable || input.getAttribute('role') === 'textbox') {
-          input.focus(); input.textContent = prompt;
-          input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:prompt}));
-        } else {
-          const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-          const setter = Object.getOwnPropertyDescriptor(proto,'value')?.set;
-          if (setter) setter.call(input,prompt); else input.value = prompt;
-          input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:prompt}));
-          input.dispatchEvent(new Event('change',{bubbles:true}));
-        }
-      }
-      let actual = '';
-      for (let i=0;i<20;i++) {
-        actual = readText(input).trim();
-        if (actual === prompt.trim()) break;
-        await new Promise(r => setTimeout(r,100));
-      }
-      if (actual !== prompt.trim()) return {ok:false,error:'Duck.ai rejected the inserted text. No message was sent.'};
-      await new Promise(r => setTimeout(r,350));
-      const form = input.closest('form');
-      let send = form?.querySelector('button[type="submit"],button[data-testid*="send"]');
-      const isVisible = el => el && visible(el);
-      if (!isVisible(send)) {
-        send = [...document.querySelectorAll('button,[role="button"]')].find(el => {
-          const label = ((el.getAttribute('aria-label') || '')+' '+(el.getAttribute('title') || '')+' '+
-            (el.getAttribute('data-testid') || '')+' '+(el.innerText || '')).toLowerCase();
-          return visible(el) && /send|submit/.test(label);
-        });
-      }
-      if (send && !send.disabled) send.click();
-      else if (form?.requestSubmit) form.requestSubmit();
-      else return {ok:false,error:'The question is in Duck.ai, but its Send button was not found.'};
-      return {ok:true};
-    }
-  });
-  const submit = submitted?.[0]?.result;
-  if (!submit?.ok) throw new Error(submit?.error || 'Could not insert the prompt into Duck.ai.');
-  const started = Date.now();
-  let latest = '', stable = 0;
-  while (Date.now()-started < 120000) {
-    await sleep(750);
-    const result = await chrome.scripting.executeScript({
-      target:{tabId:tab.id},
-      func:() => {
-        const visible = el => {const r=el.getBoundingClientRect();return r.width>0&&r.height>0;};
-        const nodes=[...document.querySelectorAll('[data-testid*="message"],[data-testid*="answer"],[data-role="assistant"],[class*="assistant"],[class*="message-content"],[class*="chat-message"]')].filter(visible);
-        const candidates=nodes.map(el=>{
-          const mark=((el.getAttribute('data-testid')||'')+' '+(el.getAttribute('data-role')||'')+' '+String(el.className||'')).toLowerCase();
-          return {text:(el.innerText||'').trim(),mark};
-        }).filter(x=>x.text.length>15&&!/user|prompt|question/.test(x.mark));
-        const generating=[...document.querySelectorAll('button,[role="button"]')].some(el=>{
-          const label=((el.getAttribute('aria-label')||'')+' '+(el.getAttribute('title')||'')+' '+(el.innerText||'')).toLowerCase();
-          return /stop generating|stop response|cancel generation/.test(label)&&visible(el);
-        });
-        return {text:candidates.length?candidates[candidates.length-1].text:'',generating};
-      }
-    });
-    const capture=result?.[0]?.result||{}, text=String(capture.text||'').trim();
-    if(text&&text!==previousAnswer){
-      if(text!==latest){latest=text;stable=0;}else stable++;
-      if(!capture.generating&&stable>=3&&latest.length>15)return latest.slice(-12000);
-    }
-  }
-  if(latest.length>15)return latest.slice(-12000);
-  throw new Error('Duck.ai accepted the prompt, but no new answer was detected before timeout.');
 }
 
 async function extractDuckDuckGoResults(tabId, query) {
