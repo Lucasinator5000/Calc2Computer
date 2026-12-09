@@ -89,30 +89,49 @@ function findSendButton(input) {
   }
   return null;
 }
-function collectAssistantText(prompt) {
-  const selectors=[
-    '[data-message-author-role="assistant"]','[data-role="assistant"]','[data-testid*="assistant"]',
-    '[data-testid*="answer"]','[class*="assistant-message"]','[class*="message-content"]',
-    '[class*="chat-message"]','[data-testid*="message"]'
+function readAssistantNode(node) {
+  const copy = node.cloneNode(true);
+  copy.querySelectorAll('button,[role="toolbar"],[data-testid*="action"],[aria-hidden="true"],h3.sr-only')
+    .forEach(el => el.remove());
+  return String(copy.innerText || copy.textContent || '').replace(/\\u00a0/g, ' ').trim();
+}
+
+function collectAssistantMessages() {
+  // Duck.ai's current chat DOM gives each assistant turn a stable ID containing
+  // "-assistant-message-" and marks its streaming state with data-activeresponse.
+  const selectors = [
+    'div[id*="-assistant-message-"]:not([id^="heading-"])',
+    '[data-testid="assistant-message"]',
+    '[data-message-author-role="assistant"]',
+    '[data-role="assistant"]'
   ];
-  const nodes=[...document.querySelectorAll(selectors.join(','))].filter(isVisible);
-  const entries=nodes.map(node=>{
-    const marker=[node.getAttribute('data-testid'),node.getAttribute('data-role'),node.getAttribute('data-message-author-role'),String(node.className||'')].join(' ').toLowerCase();
-    return {node,marker,text:(node.innerText||'').trim()};
-  }).filter(x=>x.text.length>15&&!/user|prompt|question|human/.test(x.marker)&&!x.text.includes(prompt));
-  const outer=entries.filter(x=>!entries.some(y=>y!==x&&y.node.contains(x.node)));
-  let text=outer.length?outer[outer.length-1].text:(entries.length?entries[entries.length-1].text:'');
-  if(!text) {
-    const main=document.querySelector('main')||document.body;
-    const paras=[...main.querySelectorAll('p,[class*="prose"],[class*="markdown"]')].filter(isVisible)
-      .map(n=>(n.innerText||'').trim()).filter(t=>t.length>20&&t!==prompt&&!t.startsWith(prompt));
-    if(paras.length)text=paras[paras.length-1];
+  const found = [];
+  const seen = new Set();
+  for (const selector of selectors) {
+    for (const node of document.querySelectorAll(selector)) {
+      if (!isVisible(node) || seen.has(node)) continue;
+      seen.add(node);
+      const text = readAssistantNode(node);
+      if (text.length > 0) found.push({ node, id: node.id || '', text });
+    }
   }
-  if(!text) {
-    const body=(document.querySelector('main')?.innerText||'').trim(),at=body.lastIndexOf(prompt);
-    if(at>=0)text=body.slice(at+prompt.length).replace(/^\s*(you|user)\s*/i,'').trim();
-  }
-  return text;
+  // Prefer outer assistant-turn containers so nested markdown nodes are not
+  // returned as separate, duplicate answers.
+  return found.filter(item =>
+    !found.some(other => other !== item && other.node.contains(item.node))
+  );
+}
+
+function collectFallbackAssistantText(prompt) {
+  const selectors = [
+    '[data-testid*="assistant"]',
+    '[class*="assistant-message"]',
+    '[class*="message-content"]'
+  ];
+  const nodes = [...document.querySelectorAll(selectors.join(','))].filter(isVisible);
+  const entries = nodes.map(node => readAssistantNode(node))
+    .filter(text => text.length > 20 && !text.includes(prompt));
+  return entries.length ? entries[entries.length - 1] : '';
 }
 function isGenerating() {
   return [...document.querySelectorAll('button,[role="button"]')].some(b=>{
@@ -123,37 +142,97 @@ function isGenerating() {
   });
 }
 async function runDuckAIJob(message) {
-  const prompt=String(message.question||'').trim();
-  if(!prompt)throw new Error('Question is empty.');
-  const baseline=collectAssistantText(prompt);
-  const input=await waitForComposer();
-  if(!insertPrompt(input,prompt))throw new Error('Duck.ai did not accept the question in its composer. No request was submitted.');
-  let verified=false;
-  for(let i=0;i<30;i++){if(elementText(input)===prompt){verified=true;break;}await sleep(100);}
-  if(!verified)throw new Error('The question did not remain in Duck.ai’s message box.');
+  const prompt = String(message.question || '').trim();
+  if (!prompt) throw new Error('Question is empty.');
+
+  const before = collectAssistantMessages();
+  const baselineIds = new Set(before.map(item => item.id).filter(Boolean));
+  const baselineTexts = new Set(before.map(item => item.text));
+  const input = await waitForComposer();
+
+  if (!insertPrompt(input, prompt))
+    throw new Error('Duck.ai did not accept the question in its composer. No request was submitted.');
+
+  let verified = false;
+  for (let i = 0; i < 30; i++) {
+    if (elementText(input) === prompt) { verified = true; break; }
+    await sleep(100);
+  }
+  if (!verified) throw new Error('The question did not remain in Duck.ai’s message box.');
+
   await sleep(250);
-  const button=findSendButton(input);
-  if(button)button.click();
+  const button = findSendButton(input);
+  if (button) button.click();
   else {
-    const form=input.closest('form');
-    if(form?.requestSubmit)form.requestSubmit();
+    const form = input.closest('form');
+    if (form?.requestSubmit) form.requestSubmit();
     else {
-      input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));
-      input.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',bubbles:true}));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
     }
   }
-  const started=Date.now();let latest='',stable=0,sawNew=false;
-  while(Date.now()-started<150000) {
-    await sleep(650);
-    const current=collectAssistantText(prompt);
-    if(current&&current!==baseline&&current.length>15) {
-      sawNew=true;
-      if(current!==latest){latest=current;stable=0;}else stable++;
-      if(!isGenerating()&&stable>=4)return latest.slice(-12000);
+
+  const started = Date.now();
+  let latest = '';
+  let latestNode = null;
+  let stable = 0;
+  let sawNew = false;
+  let lastNodeCount = 0;
+
+  while (Date.now() - started < 150000) {
+    await sleep(500);
+    const messages = collectAssistantMessages();
+    lastNodeCount = messages.length;
+
+    let fresh = messages.filter(item => {
+      if (item.id) return !baselineIds.has(item.id);
+      return !baselineTexts.has(item.text) && !item.text.includes(prompt);
+    });
+
+    // Some Duck.ai layouts reuse a message node. If so, compare its changed
+    // text against the pre-submit snapshot rather than giving up.
+    if (!fresh.length && messages.length) {
+      fresh = messages.filter(item =>
+        !baselineTexts.has(item.text) && !item.text.includes(prompt)
+      );
     }
+
+    if (!fresh.length) {
+      const fallback = collectFallbackAssistantText(prompt);
+      if (fallback && !baselineTexts.has(fallback)) {
+        latest = fallback;
+        sawNew = true;
+        stable++;
+        if (!isGenerating() && stable >= 5) return latest.slice(-12000);
+      }
+      continue;
+    }
+
+    const current = fresh[fresh.length - 1];
+    if (!current.text || current.text.length < 8) continue;
+    sawNew = true;
+
+    if (current.text !== latest) {
+      latest = current.text;
+      latestNode = current.node;
+      stable = 0;
+    } else {
+      stable++;
+    }
+
+    const responseState = latestNode?.getAttribute('data-activeresponse');
+    const explicitlyComplete = responseState === 'true';
+    const explicitlyStreaming = responseState === 'false';
+    const complete = explicitlyComplete || (!explicitlyStreaming && !isGenerating());
+
+    if (complete && stable >= 4) return latest.slice(-12000);
   }
-  if(sawNew&&latest.length>15)return latest.slice(-12000);
-  throw new Error('Duck.ai did not produce a readable new answer. The prompt was submitted, but answer extraction timed out.');
+
+  if (sawNew && latest.length > 15 && !isGenerating()) return latest.slice(-12000);
+  throw new Error(
+    'Duck.ai answer extraction timed out. Assistant message elements detected: ' +
+    lastNodeCount + '. The question may have been submitted, but no completed answer was captured.'
+  );
 }
 async function reportResult(jobId,ok,result,error) {
   try {
