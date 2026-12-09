@@ -99,7 +99,7 @@ function collectAssistantText(prompt) {
   const entries=nodes.map(node=>{
     const marker=[node.getAttribute('data-testid'),node.getAttribute('data-role'),node.getAttribute('data-message-author-role'),String(node.className||'')].join(' ').toLowerCase();
     return {node,marker,text:(node.innerText||'').trim()};
-  }).filter(x=>x.text.length>15&&!/user|prompt|question|human/.test(x.marker)&&x.text!==prompt&&!x.text.startsWith(prompt+'\n'));
+  }).filter(x=>x.text.length>15&&!/user|prompt|question|human/.test(x.marker)&&!x.text.includes(prompt));
   const outer=entries.filter(x=>!entries.some(y=>y!==x&&y.node.contains(x.node)));
   let text=outer.length?outer[outer.length-1].text:(entries.length?entries[entries.length-1].text:'');
   if(!text) {
