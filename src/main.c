@@ -25,7 +25,7 @@
 #define ANSWER_MAX        4800
 #define READER_LINE_MAX   140
 #define READER_WIDTH     48
-#define READER_ROWS      21
+#define READER_ROWS      20
 #define SCREEN_ROWS      30
 
 static srl_device_t serial_device;
@@ -55,9 +55,29 @@ static const char alpha_chars[] =
  * The homescreen cursor API can wrap at the bottom edge when a long row is
  * cleared. The CE display is 320x240; small-font rows are 8 pixels high.
  */
+#define SCREEN_COLUMNS 52
+
+static void draw_pixel_line(uint8_t y, const char *text, unsigned max_chars) {
+    char blank[SCREEN_COLUMNS + 1];
+    char clipped[SCREEN_COLUMNS + 1];
+    unsigned i = 0;
+
+    memset(blank, ' ', SCREEN_COLUMNS);
+    blank[SCREEN_COLUMNS] = '\0';
+    os_FontDrawText(blank, 0, y);
+
+    if (!text) return;
+    while (text[i] && i < max_chars && i < SCREEN_COLUMNS) {
+        clipped[i] = text[i];
+        i++;
+    }
+    clipped[i] = '\0';
+    os_FontDrawText(clipped, 0, y);
+}
+
 static void draw_line(unsigned row, const char *text) {
-    if (row >= SCREEN_ROWS || !text) return;
-    os_FontDrawText(text, 0, (uint8_t)(row * 8));
+    if (row >= SCREEN_ROWS) return;
+    draw_pixel_line((uint8_t)(row * 8), text, SCREEN_COLUMNS);
 }
 
 static void clear_screen(void) {
@@ -136,18 +156,20 @@ static void render_reader(void) {
     unsigned i;
     char page_info[56];
 
+    /* Full-screen transition: clear first, then paint fixed non-overlapping rows. */
     clear_screen();
-    os_FontDrawText("CALC2COMPUTER  /  ANSWER READER", 0, 0);
+    draw_pixel_line(0, "CALC2COMPUTER  /  ANSWER READER", SCREEN_COLUMNS);
     for (i = 0; i < READER_ROWS; i++) {
         unsigned line_index = reader_scroll + i;
         if (line_index < reader_line_count)
-            os_FontDrawText(reader_lines[line_index], 0, (uint8_t)(16 + i * 9));
+            draw_pixel_line((uint8_t)(16 + i * 9),
+                reader_lines[line_index], READER_WIDTH);
     }
     sprintf(page_info, "LINE %u/%u  %u CHARS",
         reader_scroll + 1, reader_line_count, answer_len);
-    os_FontDrawText(page_info, 0, 208);
-    os_FontDrawText("UP/DOWN: line  LEFT/RIGHT: page", 0, 220);
-    os_FontDrawText("2ND OR CLEAR: MAIN MENU", 0, 232);
+    draw_pixel_line(205, page_info, SCREEN_COLUMNS);
+    draw_pixel_line(217, "UP/DOWN: line  LEFT/RIGHT: page", SCREEN_COLUMNS);
+    draw_pixel_line(229, "2ND OR CLEAR: MAIN MENU", SCREEN_COLUMNS);
 }
 
 static bool send_serial_line(const char *line) {
